@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Spellcam</title>
+<meta name="description" content="Cast spells at your webcam with hand gestures.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23131a2c'/><path d='M7 26 20 11' stroke='%23d8b36a' stroke-width='3' stroke-linecap='round'/><circle cx='22' cy='9' r='4' fill='%23fff3d0'/></svg>">
+<link rel="preload" href="vendor/fonts/im-fell-english-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="intro">
+<video id="video" playsinline muted></video>
+<canvas id="stage"></canvas>
+
+<main id="intro">
+  <h1>Spellcam</h1>
+  <p>Your index finger is the wand. Point it at the camera’s view, draw a shape in the air, and the spell appears on screen.</p>
+  <div class="actions">
+    <button id="start" class="primary">Turn on camera</button>
+    <button id="nocam">Use the mouse instead</button>
+  </div>
+  <p id="error" role="alert" hidden></p>
+  <p class="small">The video stays on this device. Some spells flash and shake the screen.</p>
+</main>
+
+<div id="status" role="status"></div>
+<div id="spoken" aria-live="polite"></div>
+
+<section id="book" aria-label="Spellbook">
+  <div class="bar">
+    <p id="tip"></p>
+    <button id="sound" aria-pressed="true">Sound on</button>
+    <button id="toggle" aria-expanded="true" aria-controls="cards">Hide spells</button>
+  </div>
+  <div id="cards"></div>
+</section>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

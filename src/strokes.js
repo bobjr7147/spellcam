@@ -1,0 +1,134 @@
+// Recognises the shape a wand tip has drawn. Pure functions, no browser APIs.
+// Points are {x, y, t}: screen pixels (y down) and seconds.
+
+const N = 32;
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+export function pathLength(p) {
+  let d = 0;
+  for (let i = 1; i < p.length; i++) d += dist(p[i - 1], p[i]);
+  return d;
+}
+
+export function bounds(p) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const q of p) {
+    x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x);
+    y0 = Math.min(y0, q.y); y1 = Math.max(y1, q.y);
+  }
+  return { x0, y0, x1, y1, w: x1 - x0, h: y1 - y0 };
+}
+
+function resample(p, n = N) {
+  const step = pathLength(p) / (n - 1);
+  const out = [{ x: p[0].x, y: p[0].y }];
+  let acc = 0, prev = p[0];
+  for (let i = 1; i < p.length; i++) {
+    let d = dist(prev, p[i]);
+    while (d > 0 && acc + d >= step && out.length < n) {
+      const k = (step - acc) / d;
+      prev = { x: prev.x + (p[i].x - prev.x) * k, y: prev.y + (p[i].y - prev.y) * k };
+      out.push(prev);
+      d = dist(prev, p[i]);
+      acc = 0;
+    }
+    acc += d;
+    prev = p[i];
+  }
+  while (out.length < n) out.push({ x: prev.x, y: prev.y });
+  return out;
+}
+
+// Stretch to a unit box, so a tall narrow Z and a short wide Z look alike.
+function normalise(p) {
+  const r = resample(p), b = bounds(r);
+  const q = r.map(a => ({ x: (a.x - b.x0) / (b.w || 1), y: (a.y - b.y0) / (b.h || 1) }));
+  const cx = q.reduce((s, a) => s + a.x, 0) / N, cy = q.reduce((s, a) => s + a.y, 0) / N;
+  return q.map(a => ({ x: a.x - cx, y: a.y - cy }));
+}
+
+const TEMPLATES = [];
+function template(name, pts, { mirror = true } = {}) {
+  const p = pts.map(([x, y]) => ({ x, y }));
+  TEMPLATES.push({ name, pts: normalise(p) });
+  if (mirror) TEMPLATES.push({ name, pts: normalise(p.map(a => ({ x: 1 - a.x, y: a.y }))) });
+}
+template('tick', [[0, .5], [.35, 1], [1, 0]]);
+template('tick', [[0, 0], [.5, 1], [1, 0]]);
+template('caret', [[0, 1], [.5, 0], [1, 1]]);
+template('bolt', [[0, 0], [1, 0], [0, 1], [1, 1]], { mirror: false });
+template('bolt', [[.6, 0], [0, .55], [1, .45], [.4, 1]], { mirror: false });
+
+function matchTemplate(p) {
+  const b = bounds(p);
+  if (Math.min(b.w, b.h) < 0.25 * Math.max(b.w, b.h)) return null;
+  const q = normalise(p);
+  let best = null;
+  for (const t of TEMPLATES) {
+    let s = 0;
+    for (let i = 0; i < N; i++) s += dist(q[i], t.pts[i]);
+    s /= N;
+    if (!best || s < best.score) best = { name: t.name, score: s };
+  }
+  return best;
+}
+
+/** Does the end of this stroke close a circle? `unit` is the shorter screen side. */
+export function findCircle(pts, unit) {
+  if (pts.length < 6 || pathLength(pts) < 0.35 * unit) return null;
+  const p = resample(pts, 64), end = p[p.length - 1];
+  for (let s = p.length - 14; s >= 0; s--) {
+    const q = p.slice(s), b = bounds(q), size = Math.max(b.w, b.h);
+    if (size < 0.12 * unit || dist(q[0], end) > 0.28 * size) continue;
+    if (Math.min(b.w, b.h) < 0.55 * size) continue;
+    const c = { x: q.reduce((a, r) => a + r.x, 0) / q.length, y: q.reduce((a, r) => a + r.y, 0) / q.length };
+    const radii = q.map(r => dist(r, c)), mean = radii.reduce((a, r) => a + r, 0) / q.length;
+    const dev = Math.sqrt(radii.reduce((a, r) => a + (r - mean) ** 2, 0) / q.length) / mean;
+    let turn = 0;
+    for (let i = 1; i < q.length; i++) {
+      let d = Math.atan2(q[i].y - c.y, q[i].x - c.x) - Math.atan2(q[i - 1].y - c.y, q[i - 1].x - c.x);
+      if (d > Math.PI) d -= 2 * Math.PI;
+      if (d < -Math.PI) d += 2 * Math.PI;
+      turn += d;
+    }
+    if (dev < 0.24 && Math.abs(turn) > 5.3) return { name: 'circle', centre: c, radius: mean };
+  }
+  return null;
+}
+
+// Light average that leaves the end points where they are.
+const smooth = p => p.map((q, i) => i === 0 || i === p.length - 1 ? q : {
+  x: (p[i - 1].x + 2 * q.x + p[i + 1].x) / 4, y: (p[i - 1].y + 2 * q.y + p[i + 1].y) / 4, t: q.t,
+});
+
+/** Classify a finished stroke: circle, tick, caret, bolt, slash, or null. */
+export function classify(pts, unit) {
+  if (pts.length < 4) return null;
+  // Drop the time spent resting at either end: it skews both speed and shape.
+  const rest = 0.03 * unit;
+  let first = 0, last = pts.length - 1;
+  while (last > 3 && dist(pts[last - 1], pts[pts.length - 1]) < rest) last--;
+  while (first < last - 3 && dist(pts[first + 1], pts[0]) < rest) first++;
+  const p = smooth(pts.slice(first, last + 1));
+  const len = pathLength(p);
+  if (len < 0.22 * unit) return null;
+
+  const a = p[0], z = p[p.length - 1], dx = z.x - a.x, dy = z.y - a.y;
+  if (dist(a, z) / len > 0.92) {
+    const quick = z.t - a.t < 0.6;
+    return quick && len > 0.3 * unit && Math.abs(dx) > 1.8 * Math.abs(dy)
+      ? { name: 'slash', dir: Math.sign(dx) } : null;
+  }
+  const circle = findCircle(p, unit);
+  if (circle) return circle;
+
+  // People drift into position before drawing, so also try without the start.
+  let best = null;
+  for (const [trim, cost] of [[0, 0], [.12, .02], [.25, .04]]) {
+    const part = p.slice(Math.floor(p.length * trim));
+    if (part.length < 4) break;
+    const m = matchTemplate(part);
+    if (m && (!best || m.score + cost < best.score)) best = { name: m.name, score: m.score + cost };
+  }
+  return best && best.score < 0.17 ? best : null;
+}
