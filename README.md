@@ -14,7 +14,7 @@ Without a fist nothing is cast, so you can move about normally. Kamehameha is th
 | Lumos | Point and hold still |
 | Nox | Make both hands fists (while Lumos is lit) |
 | Wingardium Leviosa | Draw a tick: swish, then flick up |
-| Expelliarmus | Slash sideways, fast |
+| Expelliarmus | Slash sideways |
 | Incendio | Draw a peak, like a flame |
 | Protego | Hold up an open palm |
 | Avada Kedavra | Draw a Z |

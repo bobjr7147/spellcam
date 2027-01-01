@@ -22,10 +22,10 @@ export const SHAPES = {
 // A person's version: tilted, squashed, rounded corners, uneven speed, tremor, dropouts.
 export function attempt(spell, g, needFist) {
   const src = SHAPES[spell][Math.floor(g.u() * SHAPES[spell].length)], slash = spell === 'expelliarmus';
-  const w = slash ? g.r(360, 560) : g.r(150, 330), h = slash ? 1 : w * g.r(.7, 1.35);
+  const w = slash ? g.r(230, 560) : g.r(150, 330), h = slash ? g.r(-180, 180) : w * g.r(.7, 1.35);
   const rot = g.n() * .12, ox = g.r(450, 800), oy = g.r(280, 430);
   const at = ([x, y]) => {
-    const a = (x - .5) * w, b = (y - .5) * h;
+    const a = (x - .5) * w, b = slash ? (x - .5) * h * w / 560 : (y - .5) * h;
     return [ox + a * Math.cos(rot) - b * Math.sin(rot), oy + a * Math.sin(rot) + b * Math.cos(rot)];
   };
   let p = src.map(at).map(([x, y]) => slash ? [x, y] : [x + g.n() * w * .05, y + g.n() * w * .05]);
@@ -40,7 +40,7 @@ export function attempt(spell, g, needFist) {
     const s = dense.slice(Math.max(0, i - R), i + R + 1);
     return [s.reduce((a, q) => a + q[0], 0) / s.length, s.reduce((a, q) => a + q[1], 0) / s.length];
   });
-  const secs = slash ? g.r(.22, .42) : g.r(.7, 2.2), fps = g.r(14, 30), shake = g.r(1, 5);
+  const secs = slash ? g.r(.22, .7) : g.r(.7, 2.2), fps = g.r(14, 30), shake = g.r(1, 5);
   const hesitate = !slash && g.u() < .25 ? g.r(.35, .8) : -1; // stops for a moment mid-shape
   const path = [];
   let on = 0, off = 1e9; // frames between which the other hand is a fist

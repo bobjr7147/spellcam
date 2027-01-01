@@ -133,8 +133,19 @@ export class GestureEngine {
     }
   }
 
+  // Once a drawing is definitely over, a gentler slash counts too. Before that, a
+  // slow sideways line might be the top of a Z.
+  #classifyFinal(pts) {
+    return this.#classify(pts, 0.5);
+  }
+
+  // Without the fist there is nothing to rule out ordinary movement, so be strict.
+  #classify(pts, slashSpeed) {
+    return classify(pts, this.unit, this.needFist ? { slashSpeed } : { slashSpeed: 1.1, slashReach: 0.42 });
+  }
+
   #finish(pts, t, out) {
-    const end = pts[pts.length - 1], shape = classify(pts, this.unit);
+    const end = pts[pts.length - 1], shape = this.#classifyFinal(pts);
     if (shape) this.#cast(shape, end, t, out);
     else if (pathLength(pts) > 0.3 * this.unit) out.push({ type: 'fizzle', x: end.x, y: end.y });
   }
@@ -160,7 +171,7 @@ export class GestureEngine {
       // Tracking flickers during fast moves, so wait before giving up.
       if (this.phase !== 'idle' && t - this.pointSeen > this.#grace(0.35)) {
         const end = this.trail[this.trail.length - 1];
-        const shape = this.phase === 'drawing' && classify(this.trail, this.unit);
+        const shape = this.phase === 'drawing' && this.#classifyFinal(this.trail);
         if (shape) this.#cast(shape, end, t, out);
         this.#reset();
       }
@@ -211,10 +222,12 @@ export class GestureEngine {
 
     if (!still) { this.pausedSince = null; return; }
     this.pausedSince ??= t;
-    const shape = classify(this.trail, this.unit);
+    const shape = this.#classify(this.trail, 0.95);
     if (shape) { this.#cast(shape, p, t, out); return; }
     // Not a shape yet. They may just be hesitating at a corner, so give them time.
     if (t - this.pausedSince > 0.6) {
+      const late = this.#classifyFinal(this.trail);
+      if (late) { this.#cast(late, p, t, out); return; }
       const straight = pathLength(this.trail) < 1.5 * d2(this.trail[0], p);
       if (!straight && pathLength(this.trail) > 0.4 * this.unit) out.push({ type: 'fizzle', x: p.x, y: p.y });
       this.#reset();

@@ -14,7 +14,7 @@ const BOOK = [
   ['lumos', 'Lumos', 'Point and hold still', '<path d="M18 42V31c-4-3-5-7-2-10l4 2V10q3-4 6 0v12h7q4 1 3 7l-3 13z"/><path d="M23 4V1M14 7l-2-2M32 7l2-2"/>'],
   ['nox', 'Nox', 'Make the other hand a fist too', '<path d="M15 42V33c-5-5-5-14 0-17h17q5 1 4 9c0 5-1 7-4 10v7zM21 16v8M27 16v8M15 27h9"/>'],
   ['leviosa', 'Wingardium Leviosa', 'Draw a tick: swish, flick', '<path d="M8 24l10 15L41 9"/><circle class="dot" cx="8" cy="24" r="4"/>'],
-  ['expelliarmus', 'Expelliarmus', 'Slash sideways, fast', '<path d="M7 24h33M32 16l8 8-8 8"/><circle class="dot" cx="7" cy="24" r="4"/>'],
+  ['expelliarmus', 'Expelliarmus', 'Slash sideways', '<path d="M7 24h33M32 16l8 8-8 8"/><circle class="dot" cx="7" cy="24" r="4"/>'],
   ['incendio', 'Incendio', 'Draw a peak, like a flame', '<path d="M8 39L24 9l16 30"/><circle class="dot" cx="8" cy="39" r="4"/>'],
   ['protego', 'Protego', 'Hold up an open palm', palm],
   ['avada', 'Avada Kedavra', 'Draw a Z', '<path d="M10 10h28L10 38h28"/><circle class="dot" cx="10" cy="10" r="4"/>'],

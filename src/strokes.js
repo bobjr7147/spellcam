@@ -113,8 +113,25 @@ const smooth = p => p.map((q, i) => i === 0 || i === p.length - 1 ? q : {
   x: (p[i - 1].x + 2 * q.x + p[i + 1].x) / 4, y: (p[i - 1].y + 2 * q.y + p[i + 1].y) / 4, t: q.t,
 });
 
-/** Classify a finished stroke: circle, tick, caret, bolt, slash, or null. */
-export function classify(pts, unit) {
+// A sideways slash. Real ones tilt, bow and swing back, so this asks whether the
+// stroke was mostly sideways and flat rather than perfectly straight.
+function findSlash(p, unit, minSpeed, minReach) {
+  const a = p[0], b = bounds(p), len = pathLength(p);
+  const far = p.reduce((m, q) => dist(q, a) > dist(m, a) ? q : m, a);
+  const dx = Math.abs(far.x - a.x), dy = Math.abs(far.y - a.y), reach = dist(a, far);
+  const straight = reach / len > 0.9 && dx > 1.3 * dy;
+  const flat = b.h < 0.3 * b.w && len < 2.4 * b.w;
+  if (reach < minReach * unit || !(straight || flat)) return null;
+  if (reach / Math.max(far.t - a.t, 0.01) < minSpeed * unit) return null;
+  return { name: 'slash', dir: Math.sign(far.x - a.x) };
+}
+
+/**
+ * Classify a finished stroke: circle, tick, caret, bolt, slash, or null.
+ * `slashSpeed` is the slowest slash to accept, in screens per second,
+ * and `slashReach` the shortest.
+ */
+export function classify(pts, unit, { slashSpeed = 0.95, slashReach = 0.24 } = {}) {
   if (pts.length < 4) return null;
   // Drop the time spent resting at either end: it skews both speed and shape.
   const rest = 0.03 * unit;
@@ -125,12 +142,9 @@ export function classify(pts, unit) {
   const len = pathLength(p);
   if (len < 0.22 * unit) return null;
 
-  const a = p[0], z = p[p.length - 1], dx = z.x - a.x, dy = z.y - a.y;
-  if (dist(a, z) / len > 0.92) {
-    const quick = len / (z.t - a.t) > 0.95 * unit;
-    return quick && len > 0.42 * unit && Math.abs(dx) > 2.5 * Math.abs(dy)
-      ? { name: 'slash', dir: Math.sign(dx) } : null;
-  }
+  const slash = findSlash(p, unit, slashSpeed, slashReach);
+  if (slash) return slash;
+  if (dist(p[0], p[p.length - 1]) / len > 0.92) return null; // just a straight move
   const circle = findCircle(p, unit);
   if (circle) return circle;
 
