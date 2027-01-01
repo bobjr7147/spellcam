@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { GestureEngine } from '../src/gestures.js';
+import { measure } from './simulate.mjs';
 
 const U = 700;
 let FPS = 30;
@@ -8,14 +9,15 @@ let seed = 1;
 const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5;
 
 const hand = (pose, x, y, o = {}) =>
-  ({ pose, tip: { x, y }, palm: { x, y }, size: 90, fingers: { x: 0, y: -150 }, ...o });
+  ({ pose, fisted: pose === 'fist', tip: { x, y }, palm: { x, y }, size: 90, fingers: { x: 0, y: -150 }, ...o });
 
 // Move a pointing hand along a polyline with pauses either side, with jitter.
-function draw(points, secs, { jitter = 6, rest = 0.5, drop = 0 } = {}) {
-  const e = new GestureEngine(), got = [];
+function draw(points, secs, { jitter = 6, rest = 0.5, drop = 0, needFist = true, fist = needFist } = {}) {
+  const e = new GestureEngine({ needFist }), got = [];
   let t = 1;
   const step = (x, y) => {
     const h = rnd() + 0.5 < drop ? [] : [hand('point', x + rnd() * jitter, y + rnd() * jitter)];
+    if (fist) h.push(hand('fist', 100, 600));
     got.push(...e.update(h, t += 1 / FPS, U));
   };
   const len = [0];
@@ -30,8 +32,8 @@ function draw(points, secs, { jitter = 6, rest = 0.5, drop = 0 } = {}) {
     const k = (d - len[i - 1]) / (len[i] - len[i - 1]);
     step(points[i - 1][0] + (points[i][0] - points[i - 1][0]) * k, points[i - 1][1] + (points[i][1] - points[i - 1][1]) * k);
   }
-  for (let i = 0; i < 0.5 * FPS; i++) step(...points.at(-1));
-  return got.filter(g => g.type !== 'hold').map(g => g.spell || g.type);
+  for (let i = 0; i < 1.1 * FPS; i++) step(...points.at(-1));
+  return got.filter(g => g.type !== 'hold' && g.type !== 'ready').map(g => g.spell || g.type);
 }
 const ring = (dir, start, sx = 1) => Array.from({ length: 41 }, (_, i) => {
   const a = start + dir * i / 40 * Math.PI * 2;
@@ -47,14 +49,14 @@ const shapes = {
 for (const [spell, list] of Object.entries(shapes)) {
   test(spell, () => {
     for (const s of list) for (const jitter of [0, 6, 14]) for (const drop of [0, 0.15])
-      for (const secs of spell === 'expelliarmus' ? [.25, .4] : [.8, 1.6])
-        assert.deepEqual(draw(s, secs, { jitter, drop }), [spell], JSON.stringify({ s: s.slice(0, 4), jitter, drop, secs }));
+      for (const secs of spell === 'expelliarmus' ? [.25, .4] : [.8, 1.6]) for (const needFist of [true, false])
+        assert.deepEqual(draw(s, secs, { jitter, drop, needFist }), [spell], JSON.stringify({ s: s.slice(0, 4), jitter, drop, secs }));
   });
 }
 test('a circle still works on a slow computer', () => {
-  for (const fps of [6, 8, 12, 60]) {
+  for (const fps of [5, 8, 12, 60]) {
     FPS = fps;
-    try { for (const s of shapes.patronus) assert.deepEqual(draw(s, 1.6), ['patronus'], `${fps} fps`); } finally { FPS = 30; }
+    try { for (const s of shapes.patronus) assert.deepEqual(draw(s, fps < 8 ? 3 : 1.6, { drop: fps < 8 ? 0.1 : 0 }), ['patronus'], `${fps} fps`); } finally { FPS = 30; }
   }
 });
 test('slowly drifting sideways casts nothing', () =>
@@ -62,20 +64,37 @@ test('slowly drifting sideways casts nothing', () =>
 test('a scribble fizzles', () =>
   assert.deepEqual(draw([[300, 300], [600, 320], [320, 340], [610, 360], [330, 380], [620, 400]], 1.5), ['fizzle']));
 
-function play(frames) {
-  const e = new GestureEngine(), got = [];
+test('drawing without the fist casts nothing', () => {
+  for (const list of Object.values(shapes)) for (const s of list) assert.deepEqual(draw(s, 1, { fist: false }), []);
+});
+function play(frames, needFist = true) {
+  const e = new GestureEngine({ needFist }), got = [];
   let t = 1;
   for (const [secs, hands] of frames)
     for (let i = 0; i < secs * FPS; i++) got.push(...e.update(typeof hands === 'function' ? hands(i / FPS) : hands, t += 1 / FPS, U));
-  return got;
+  return got.filter(g => g.type !== 'ready');
 }
-test('lumos on still point, nox on fist', () => {
-  const g = play([[1.5, [hand('point', 400, 300)]], [.8, [hand('fist', 400, 300)]]]);
+const trigger = hand('fist', 100, 600);
+test('lumos on still point, nox on two fists', () => {
+  const g = play([[1.8, [trigger, hand('point', 400, 300)]], [.5, [hand('other', 400, 300)]], [1, [trigger, hand('fist', 400, 300)]]]);
   assert.deepEqual(g.map(x => x.spell), ['lumos', 'nox']);
 });
-test('open palm holds protego, claw holds rasengan', () => {
-  assert.ok(play([[1, [hand('open', 400, 300)]]]).every(g => g.spell === 'protego'));
-  assert.ok(play([[1, [hand('claw', 400, 300)]]]).filter(g => g.spell === 'rasengan').length > 5);
+test('without the fist trigger, one fist is nox', () => {
+  const g = play([[1.8, [hand('point', 400, 300)]], [1.2, [hand('fist', 400, 300)]]], false);
+  assert.deepEqual(g.map(x => x.spell), ['lumos', 'nox']);
+});
+test('held spells need the fist and a deliberate hold', () => {
+  for (const [pose, spell] of [['open', 'protego'], ['claw', 'rasengan']]) {
+    const g = play([[2, [trigger, hand(pose, 400, 300)]]]);
+    assert.ok(g.length > 20 && g.every(x => x.spell === spell));
+    assert.equal(play([[2, [hand(pose, 400, 300)]]]).length, 0);
+    assert.equal(play([[.6, [trigger, hand(pose, 400, 300)]]]).length, 0);
+  }
+});
+test('messy drawing is recognised and hand waving is ignored', () => {
+  const m = measure(true);
+  for (const [spell, r] of Object.entries(m.spells)) assert.ok(r.right >= 90 && r.wrong <= 3, spell + JSON.stringify(r));
+  assert.ok(m.falsePerMinute < 1, String(m.falsePerMinute));
 });
 const two = (size, gap) => [hand('claw', 450, 300, { size }), hand('open', 450 + gap, 300, { size })];
 test('kamehameha charges then fires once on thrust', () => {

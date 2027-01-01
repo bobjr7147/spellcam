@@ -32,8 +32,8 @@ h1 { font: 400 clamp(56px, 13vw, 96px)/1 Fell, serif; margin-bottom: 16px; }
 #spoken.show { opacity: 1; transition-duration: .12s; }
 
 #book { position: fixed; left: 0; right: 0; bottom: 0; background: var(--panel); border-top: 1px solid var(--line); padding: 10px 16px max(12px, env(safe-area-inset-bottom)); }
-.bar { display: flex; align-items: center; gap: 8px; }
-#tip { flex: 1; color: var(--soft); min-width: 0; }
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#tip { flex: 1 1 260px; color: var(--soft); min-width: 0; }
 .bar button { padding: 4px 12px; white-space: nowrap; }
 #cards { display: flex; gap: 8px; overflow-x: auto; margin-top: 10px; padding: 3px; }
 #book.closed #cards { display: none; }

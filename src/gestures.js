@@ -26,138 +26,245 @@ export function describeHand(screen, world) {
   const fingers = { x: screen[12].x - screen[0].x, y: screen[12].y - screen[0].y };
 
   let pose = 'other';
-  if (index > 0.86 && rest.every(v => v < 0.8) && avg < 0.8) pose = 'point';
+  // The little finger often sticks out a bit, so only the middle two must fold.
+  if (index > 0.83 && rest[0] < 0.8 && rest[1] < 0.8 && index - (rest[0] + rest[1]) / 2 > 0.15) pose = 'point';
   else if (s.every(v => v > 0.87) && avg > 0.91) pose = fingers.y < -0.8 * size ? 'open' : 'flat';
   else if (s.every(v => v < 0.72) && thumbGap < 0.6) pose = 'fist';
-  else if (s.every(v => v > 0.5 && v < 0.95) && avg < 0.89 && thumbGap > 0.5) pose = 'claw';
-  return { pose, tip: screen[8], palm, size, fingers, straightness: s, thumbGap };
+  else if (s.every(v => v > 0.5 && v < 0.93) && avg < 0.86 && thumbGap > 0.55 && fingers.y < 0.3 * size) pose = 'claw';
+  // Good enough to carry on a drawing already begun, when tracking wobbles.
+  const loosePoint = pose !== 'open' && pose !== 'fist' && index > 0.7 && index > rest[0] + 0.05;
+  // The trigger hand: generous, since a fist seen side-on rarely looks perfect.
+  const fisted = pose !== 'point' && avg < 0.68 && s.every(v => v < 0.82);
+  return { pose, loosePoint, fisted, tip: screen[8], palm, size, fingers, straightness: s, thumbGap };
 }
+
+const STILL = 0.035;      // how far a resting hand may tremble, as a share of the screen
+const READY_AFTER = 0.3; // seconds of stillness before a drawing counts
+const LUMOS_AFTER = 1.3;
+const HOLD = { open: ['protego', 0.8], claw: ['rasengan', 1], fist: ['nox', 0.45] };
+// Once a held spell is running, a sloppier version of the pose keeps it going.
+const KEEPS = { open: ['open', 'flat'], claw: ['claw', 'other'], fist: ['fist'] };
 
 /**
  * Feed it hands every camera frame; it returns events:
  *   {type:'cast', spell, x, y, dir?}          one-off spells
  *   {type:'hold', spell, x, y, size}          repeated while a pose is held
  *   {type:'fire', x, y, dx, dy}               kamehameha release
- *   {type:'fizzle', x, y}                     a stroke nothing matched
+ *   {type:'ready', x, y}                      the wand is armed: a drawing now counts
+ *   {type:'fizzle', x, y}                     a drawing nothing matched
+ *
+ * With `needFist` on, spells only work while the other hand makes a fist:
+ * closing it starts a drawing, opening it (or pausing) finishes one. With it off,
+ * resting the finger for a moment starts a drawing instead. Kamehameha uses both
+ * hands, so it needs no fist.
+ *
+ * For display: `phase` is 'idle' | 'steady' | 'ready' | 'drawing', `trail` is the
+ * drawing so far, `fist` is the trigger hand if there is one, and `charging` is {spell, x, y, progress} while a pose builds up.
  */
 export class GestureEngine {
-  constructor() {
+  constructor({ needFist = true } = {}) {
+    this.needFist = needFist;
+    this.fist = null;
+    this.fistSeen = -9;
+    this.fistSince = 0;
+    this.phase = 'idle';
+    this.recent = [];
     this.trail = [];
+    this.charging = null;
     this.lit = false;
     this.cooldown = 0;
     this.pointSeen = -9;
-    this.stillFor = 0;
+    this.readySince = 0;
+    this.pausedSince = null;
     this.lumosReady = true;
-    this.held = { pose: null, since: 0, seen: -9 };
+    this.held = null;
     this.kame = null;
     this.t = 0;
+    this.gap = 1 / 30;
   }
 
+  #grace(secs) { return Math.max(secs, 2.6 * this.gap); }
+
   update(hands, t, unit) {
-    const out = [], dt = Math.min(0.1, t - this.t);
+    const out = [], dt = Math.min(0.15, t - this.t);
+    // On a slow computer one lost frame is a long time, so waits stretch to fit.
+    this.gap += (Math.min(0.4, t - this.t) - this.gap) * 0.1;
     this.t = t;
     this.unit = unit;
+    this.charging = null;
     if (this.#kamehameha(hands, t, dt, out)) {
-      this.trail = [];
-      this.held.pose = null;
+      this.#reset();
+      this.held = null;
       return out;
     }
     const wand = this.#pickWand(hands);
-    this.#wand(wand, t, dt, out);
-    this.#poses(wand ? [] : hands, t, out);
+    this.#trigger(hands, wand, t, out);
+    this.#wand(wand, t, out);
+    if (wand || this.phase !== 'idle') this.held = null;
+    else this.#poses(hands, t, out);
     return out;
   }
 
-  #pickWand(hands) {
-    const c = hands.filter(h => h.pose === 'point');
-    const last = this.trail[this.trail.length - 1];
-    if (c.length > 1 && last) c.sort((a, b) => d2(a.tip, last) - d2(b.tip, last));
-    return c[0];
+  #reset() {
+    this.phase = 'idle';
+    this.recent = [];
+    this.trail = [];
+    this.pausedSince = null;
   }
 
-  #finish(out, t) {
-    const pts = this.trail, end = pts[pts.length - 1];
-    this.trail = [];
-    if (!end) return;
-    const shape = classify(pts, this.unit);
+  // Is casting allowed right now?
+  get on() { return !this.needFist || !!this.fist; }
+
+  #trigger(hands, wand, t, out) {
+    const f = hands.find(h => h !== wand && h.fisted);
+    if (f) {
+      if (!this.fist) {
+        this.fistSince = t;
+        this.#reset(); // whatever the finger did before the fist doesn't count
+      }
+      this.fist = f;
+      this.fistSeen = t;
+    } else if (this.fist && t - this.fistSeen > this.#grace(0.3)) {
+      this.fist = null;
+      if (this.needFist && this.phase === 'drawing') {
+        this.#finish(this.trail.filter(p => p.t <= this.fistSeen + 0.05), t, out);
+      }
+      if (this.needFist) { this.#reset(); this.lumosReady = true; }
+    }
+  }
+
+  #finish(pts, t, out) {
+    const end = pts[pts.length - 1], shape = classify(pts, this.unit);
     if (shape) this.#cast(shape, end, t, out);
-    // A straight move is just someone repositioning, not a failed spell.
-    else if (pathLength(pts) > Math.max(0.5 * this.unit, 1.5 * d2(pts[0], end))) out.push({ type: 'fizzle', x: end.x, y: end.y });
+    else if (pathLength(pts) > 0.3 * this.unit) out.push({ type: 'fizzle', x: end.x, y: end.y });
+  }
+
+  #pickWand(hands) {
+    const last = this.recent[this.recent.length - 1];
+    const near = (a, b) => d2(a.tip, last) - d2(b.tip, last);
+    const sure = hands.filter(h => h.pose === 'point');
+    if (last) sure.sort(near);
+    if (sure.length || this.phase !== 'drawing') return sure[0];
+    return hands.filter(h => h.loosePoint && !h.fisted && d2(h.tip, last) < 0.35 * this.unit).sort(near)[0];
   }
 
   #cast(shape, at, t, out) {
     out.push({ type: 'cast', spell: STROKE_SPELLS[shape.name], x: at.x, y: at.y, dir: shape.dir });
-    this.trail = [];
+    this.#reset();
     this.cooldown = t + 1;
     this.lumosReady = false;
   }
 
-  #wand(hand, t, dt, out) {
+  #wand(hand, t, out) {
     if (!hand) {
-      // Tracking flickers during fast moves, so wait before ending a stroke.
-      if (t - this.pointSeen > 0.22) {
-        if (this.trail.length) this.#finish(out, t);
-        this.stillFor = 0;
-        this.lumosReady = true;
+      // Tracking flickers during fast moves, so wait before giving up.
+      if (this.phase !== 'idle' && t - this.pointSeen > this.#grace(0.35)) {
+        const end = this.trail[this.trail.length - 1];
+        const shape = this.phase === 'drawing' && classify(this.trail, this.unit);
+        if (shape) this.#cast(shape, end, t, out);
+        this.#reset();
       }
+      if (t - this.pointSeen > 0.35) this.lumosReady = true;
       return;
     }
     this.pointSeen = t;
-    if (t < this.cooldown) { this.trail = []; this.stillFor = 0; return; }
+    if (t < this.cooldown || !(this.on || hand.armed)) return;
 
     const p = { x: hand.tip.x, y: hand.tip.y, t };
-    this.trail.push(p);
-    while (this.trail.length && t - this.trail[0].t > 5) this.trail.shift();
+    this.recent.push(p);
+    while (t - this.recent[0].t > Math.max(0.37, 1.5 * this.gap)) this.recent.shift();
+    const c = { x: 0, y: 0 };
+    for (const q of this.recent) { c.x += q.x / this.recent.length; c.y += q.y / this.recent.length; }
+    const still = t - this.recent[0].t >= READY_AFTER - 0.05 && this.recent.length > 1 &&
+      this.recent.every(q => d2(q, c) < STILL * this.unit);
 
-    const recent = this.trail.filter(q => t - q.t <= 0.3);
-    const settled = t - this.trail[0].t >= 0.28 && recent.every(q => d2(q, p) < 0.025 * this.unit);
-    if (settled) {
-      if (pathLength(this.trail) > 0.22 * this.unit) this.#finish(out, t);
-      else this.trail = this.trail.slice(-12);
-      this.stillFor += dt;
-      if (this.stillFor > 0.7 && this.lumosReady && !this.lit && t >= this.cooldown) {
+    if (this.phase === 'idle') this.phase = 'steady';
+    if (this.phase === 'steady' && (still || hand.armed || (this.needFist && t - this.fistSince < 0.4))) {
+      this.phase = 'ready';
+      this.readySince = t;
+      this.anchor = still ? c : p;
+      out.push({ type: 'ready', x: p.x, y: p.y });
+    }
+    if (this.phase === 'ready') {
+      // Follow slow drift; a real move away from the resting spot begins the drawing.
+      if (still) this.anchor = c;
+      if (d2(p, this.anchor) > 1.6 * STILL * this.unit) {
+        this.phase = 'drawing';
+        this.trail = [{ ...this.anchor, t: this.recent[Math.max(0, this.recent.length - 2)].t }, p];
+      } else if (!this.lit && this.lumosReady && t - this.readySince > LUMOS_AFTER) {
         this.lit = true;
         this.lumosReady = false;
         out.push({ type: 'cast', spell: 'lumos', x: p.x, y: p.y });
       }
       return;
     }
-    this.stillFor = 0;
-    // Circles fire the moment they close; everything else waits for a pause.
+    if (this.phase !== 'drawing') return;
+
+    this.trail.push(p);
+    if (t - this.trail[0].t > 6) { // nobody takes this long: start over
+      this.#reset();
+      return;
+    }
+    // Circles go off the moment they close, if they are most of what was drawn.
     const circle = findCircle(this.trail, this.unit);
-    if (circle) this.#cast(circle, p, t, out);
+    if (circle) { this.#cast(circle, p, t, out); return; }
+
+    if (!still) { this.pausedSince = null; return; }
+    this.pausedSince ??= t;
+    const shape = classify(this.trail, this.unit);
+    if (shape) { this.#cast(shape, p, t, out); return; }
+    // Not a shape yet. They may just be hesitating at a corner, so give them time.
+    if (t - this.pausedSince > 0.6) {
+      const straight = pathLength(this.trail) < 1.5 * d2(this.trail[0], p);
+      if (!straight && pathLength(this.trail) > 0.4 * this.unit) out.push({ type: 'fizzle', x: p.x, y: p.y });
+      this.#reset();
+    }
   }
 
   #poses(hands, t, out) {
-    const h = hands.find(a => a.pose === this.held.pose) ||
-      hands.find(a => ['open', 'claw', 'fist'].includes(a.pose));
-    const held = this.held;
-    if (!h) {
-      if (t - held.seen > 0.25) held.pose = null;
-      return;
+    let held = this.held;
+    if (held && !this.on) held = this.held = null;
+    if (held) {
+      const keep = held.active ? KEEPS[held.pose] : [held.pose];
+      const h = hands.filter(a => keep.includes(a.pose) && d2(a.palm, held.at) < 2 * a.size)
+        .sort((a, b) => d2(a.palm, held.at) - d2(b.palm, held.at))[0];
+      if (h) {
+        // Waving a hand about is not holding a pose: moving restarts the wait.
+        if (!held.active && d2(h.palm, held.from) > 0.6 * h.size) { held.from = h.palm; held.since = t; }
+        held.seen = t; held.at = h.palm; held.size = h.size;
+      } else if (t - held.seen > this.#grace(0.3)) held = this.held = null;
+      else return;
     }
-    if (h.pose !== held.pose) {
-      if (held.pose && t - held.seen < 0.25) return;
-      held.pose = h.pose;
-      held.since = t;
+    if (!held) {
+      if (!this.on) return;
+      // With the fist trigger, Nox is a second fist.
+      const h = hands.find(a => HOLD[a.pose] && (a.pose === 'fist' ? this.lit : true) &&
+        (!this.needFist || hands.some(b => b !== a && b.fisted)));
+      if (!h) return;
+      held = this.held = { pose: h.pose, since: t, seen: t, at: h.palm, from: h.palm, size: h.size, active: false };
     }
-    held.seen = t;
-    const age = t - held.since;
-    if (h.pose === 'fist' && this.lit && age > 0.3) {
-      this.lit = false;
-      out.push({ type: 'cast', spell: 'nox', x: h.palm.x, y: h.palm.y });
+    const [spell, wait] = HOLD[held.pose], { x, y } = held.at, age = t - held.since;
+    if (!held.active) {
+      if (age < wait) {
+        if (age > 0.2) this.charging = { spell, x, y, progress: (age - 0.2) / (wait - 0.2) };
+        return;
+      }
+      held.active = true;
+      if (spell === 'nox' && this.lit) {
+        this.lit = false;
+        out.push({ type: 'cast', spell, x, y });
+      }
     }
-    const hold = { type: 'hold', x: h.palm.x, y: h.palm.y, size: h.size };
-    if (h.pose === 'open' && age > 0.45) out.push({ ...hold, spell: 'protego' });
-    if (h.pose === 'claw' && age > 0.6) out.push({ ...hold, spell: 'rasengan' });
+    if (spell !== 'nox') out.push({ type: 'hold', spell, x, y, size: held.size });
   }
 
   #kamehameha(hands, t, dt, out) {
-    const usable = hands.filter(h => h.pose !== 'point' && h.pose !== 'fist');
+    const usable = hands.filter(h => h.pose !== 'point' && !h.fisted);
     let k = this.kame;
     const pair = usable.length >= 2 ? usable.slice(0, 2) : null;
     const size = pair && Math.max(pair[0].size, pair[1].size);
-    const near = pair && d2(pair[0].palm, pair[1].palm) < 1.9 * size;
+    const near = pair && d2(pair[0].palm, pair[1].palm) < (k ? 2 : 1.5) * size &&
+      Math.min(pair[0].size, pair[1].size) > 0.5 * size;
 
     if (near) {
       const x = (pair[0].palm.x + pair[1].palm.x) / 2, y = (pair[0].palm.y + pair[1].palm.y) / 2;
@@ -173,14 +280,15 @@ export class GestureEngine {
       return true;
     }
     const lost = t - k.seen;
-    if (t - k.since < 0.35) {
-      if (lost > 0.2) { this.kame = null; return false; }
+    if (t - k.since < 0.6) {
+      if (lost > this.#grace(0.2)) { this.kame = null; return false; }
+      if (t - k.since > 0.2) this.charging = { spell: 'kamehameha', x: k.x, y: k.y, progress: (t - k.since - 0.2) / 0.4 };
       return true;
     }
     k.charge += dt;
     k.base += (Math.min(k.size, k.base * 1.1) - k.base) * dt * 0.8;
     const thrust = k.size > 1.3 * k.base;
-    const parted = lost > 0.3;
+    const parted = lost > this.#grace(0.3);
     if (k.charge > 0.9 && (thrust || parted || k.charge > 3.2)) {
       k.done = true;
       const l = Math.hypot(k.fx, k.fy) || 1;

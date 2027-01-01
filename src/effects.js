@@ -128,7 +128,7 @@ export class Effects {
   fizzle(x, y) { this.burst(x, y, '190,180,165', 18, 130, { gy: 260 }); }
 
   // ---- per frame
-  frame(dt, trail) {
+  frame(dt, trail, cues) {
     const g = this.ctx;
     this.t += dt;
     for (const e of this.live) {
@@ -156,6 +156,7 @@ export class Effects {
     }
     g.globalCompositeOperation = 'lighter';
     for (const e of this.live) SPELLS[e.name].draw(this, e, dt);
+    if (cues) this.#cues(cues);
     this.#trail(trail);
     this.#particles(dt);
     if (this.flash) {
@@ -176,6 +177,22 @@ export class Effects {
       g.globalCompositeOperation = 'destination-out';
       g.fillStyle = f; g.fillRect(l.x - r, l.y - r, r * 2, r * 2);
       g.globalCompositeOperation = 'source-over';
+    }
+  }
+
+  // Shows what the app has noticed: the trigger fist, a ready wand, a pose building up.
+  #cues(c) {
+    const g = this.ctx;
+    if (c.needFist && c.fist) this.ring(c.fist.palm.x, c.fist.palm.y, c.fist.size * .75, GOLD, 2, .6);
+    if (c.phase === 'ready' && c.anchor) {
+      this.glow(c.anchor.x, c.anchor.y, 34 + Math.sin(this.t * 8) * 4, GOLD, .9);
+      this.ring(c.anchor.x, c.anchor.y, 20, GOLD, 2, .7);
+    }
+    if (c.charging) {
+      const { x, y, progress } = c.charging, r = this.u * .1;
+      this.ring(x, y, r, WHITE, 2, .25);
+      g.beginPath(); g.arc(x, y, r, -TAU / 4, -TAU / 4 + TAU * clamp(progress));
+      g.strokeStyle = `rgba(${GOLD},.95)`; g.lineWidth = 5; g.lineCap = 'round'; g.stroke();
     }
   }
 

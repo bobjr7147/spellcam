@@ -52,6 +52,7 @@ const SOUNDS = {
   rasengan: () => { noise(500, 2400, 1.6, .4, { q: 4, attack: .5 }); tone(180, 520, 1.5, .1, { type: 'triangle', attack: .5 }); },
   kamehameha: () => { tone(90, 420, 3, .16, { type: 'sawtooth', attack: 1 }); noise(300, 1800, 3, .2, { q: 3, attack: 1 }); },
   beam: () => { noise(1400, 260, 2.8, 1, { q: .5 }); tone(75, 48, 2.7, .5, { type: 'sawtooth' }); },
+  ready: () => tone(1250, 1500, .12, .06),
   fizzle: () => noise(900, 300, .25, .15),
 };
 export function play(name) {

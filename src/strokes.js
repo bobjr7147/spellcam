@@ -56,20 +56,31 @@ function template(name, pts, { mirror = true } = {}) {
 template('tick', [[0, .5], [.35, 1], [1, 0]]);
 template('tick', [[0, 0], [.5, 1], [1, 0]]);
 template('caret', [[0, 1], [.5, 0], [1, 1]]);
-template('bolt', [[0, 0], [1, 0], [0, 1], [1, 1]], { mirror: false });
-template('bolt', [[.6, 0], [0, .55], [1, .45], [.4, 1]], { mirror: false });
+template('bolt', [[0, 0], [1, 0], [0, 1], [1, 1]]);
+template('bolt', [[.6, 0], [0, .55], [1, .45], [.4, 1]]);
+// Unfinished circles are not spells. Listing them stops a pause halfway round
+// from being taken for the nearest angular shape.
+for (const sweep of [250, 290]) {
+  for (let from = 0; from < 360; from += 30) {
+    template('arc', Array.from({ length: 24 }, (_, i) => {
+      const a = (from + sweep * i / 23) * Math.PI / 180;
+      return [.5 + .5 * Math.cos(a), .5 + .5 * Math.sin(a)];
+    }));
+  }
+}
 
 function matchTemplate(p) {
   const b = bounds(p);
   if (Math.min(b.w, b.h) < 0.25 * Math.max(b.w, b.h)) return null;
   const q = normalise(p);
-  let best = null;
+  const scores = {};
   for (const t of TEMPLATES) {
     let s = 0;
     for (let i = 0; i < N; i++) s += dist(q[i], t.pts[i]);
-    s /= N;
-    if (!best || s < best.score) best = { name: t.name, score: s };
+    scores[t.name] = Math.min(scores[t.name] ?? Infinity, s / N);
   }
+  const [first, second] = Object.entries(scores).sort((a, b) => a[1] - b[1]);
+  const best = { name: first[0], score: first[1], margin: second[1] - first[1] };
   return best;
 }
 
@@ -77,7 +88,8 @@ function matchTemplate(p) {
 export function findCircle(pts, unit) {
   if (pts.length < 6 || pathLength(pts) < 0.35 * unit) return null;
   const p = resample(pts, 64), end = p[p.length - 1];
-  for (let s = p.length - 14; s >= 0; s--) {
+  // Allow a short lead-in, but the circle has to be most of what was drawn.
+  for (let s = Math.floor(p.length * 0.3); s >= 0; s--) {
     const q = p.slice(s), b = bounds(q), size = Math.max(b.w, b.h);
     if (size < 0.12 * unit || dist(q[0], end) > 0.28 * size) continue;
     if (Math.min(b.w, b.h) < 0.55 * size) continue;
@@ -115,20 +127,20 @@ export function classify(pts, unit) {
 
   const a = p[0], z = p[p.length - 1], dx = z.x - a.x, dy = z.y - a.y;
   if (dist(a, z) / len > 0.92) {
-    const quick = z.t - a.t < 0.6;
-    return quick && len > 0.3 * unit && Math.abs(dx) > 1.8 * Math.abs(dy)
+    const quick = len / (z.t - a.t) > 0.95 * unit;
+    return quick && len > 0.42 * unit && Math.abs(dx) > 2.5 * Math.abs(dy)
       ? { name: 'slash', dir: Math.sign(dx) } : null;
   }
   const circle = findCircle(p, unit);
   if (circle) return circle;
 
-  // People drift into position before drawing, so also try without the start.
+  // Also try without the very start, in case of a false start.
   let best = null;
   for (const [trim, cost] of [[0, 0], [.12, .02], [.25, .04]]) {
     const part = p.slice(Math.floor(p.length * trim));
     if (part.length < 4) break;
     const m = matchTemplate(part);
-    if (m && (!best || m.score + cost < best.score)) best = { name: m.name, score: m.score + cost };
+    if (m && m.margin > 0.03 && (!best || m.score + cost < best.score)) best = { name: m.name, score: m.score + cost };
   }
-  return best && best.score < 0.17 ? best : null;
+  return best && best.name !== 'arc' && best.score < 0.17 ? best : null;
 }

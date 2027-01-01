@@ -12,7 +12,7 @@ const palm = '<path d="M16 42c-5-5-8-11-9-16 3-1 5 1 8 6V13q2-3 4 0v11V9q2-3 4 0
 const BOOK = [
   ['patronus', 'Expecto Patronum', 'Draw a circle', '<path d="M24 9a15 15 0 1 1-9 3"/><circle class="dot" cx="24" cy="9" r="4"/>'],
   ['lumos', 'Lumos', 'Point and hold still', '<path d="M18 42V31c-4-3-5-7-2-10l4 2V10q3-4 6 0v12h7q4 1 3 7l-3 13z"/><path d="M23 4V1M14 7l-2-2M32 7l2-2"/>'],
-  ['nox', 'Nox', 'Make a fist', '<path d="M15 42V33c-5-5-5-14 0-17h17q5 1 4 9c0 5-1 7-4 10v7zM21 16v8M27 16v8M15 27h9"/>'],
+  ['nox', 'Nox', 'Make the other hand a fist too', '<path d="M15 42V33c-5-5-5-14 0-17h17q5 1 4 9c0 5-1 7-4 10v7zM21 16v8M27 16v8M15 27h9"/>'],
   ['leviosa', 'Wingardium Leviosa', 'Draw a tick: swish, flick', '<path d="M8 24l10 15L41 9"/><circle class="dot" cx="8" cy="24" r="4"/>'],
   ['expelliarmus', 'Expelliarmus', 'Slash sideways, fast', '<path d="M7 24h33M32 16l8 8-8 8"/><circle class="dot" cx="7" cy="24" r="4"/>'],
   ['incendio', 'Incendio', 'Draw a peak, like a flame', '<path d="M8 39L24 9l16 30"/><circle class="dot" cx="8" cy="39" r="4"/>'],
@@ -23,6 +23,10 @@ const BOOK = [
 ];
 const NAMES = Object.fromEntries(BOOK.map(b => [b[0], b[1]]));
 const HOLDS = { protego: 3, rasengan: 3, kamehameha: 1.8 };
+
+let needFist = true;
+try { needFist = localStorage.getItem('needFist') !== 'no'; } catch { /* storage blocked */ }
+engine.needFist = needFist;
 
 let mode = null, tracker = null, lastFrame = -1, mouseHand = null, demo = null, spokenTimer;
 const holding = {}; // spell -> when it was last held, so it is announced once
@@ -41,6 +45,7 @@ function announce(spell, cue = spell) {
 
 function handle(ev) {
   const { type, spell, x, y } = ev;
+  if (type === 'ready') { play('ready'); return; }
   if (type === 'fizzle') { fx.fizzle(x, y); play('fizzle'); return; }
   if (type === 'hold') {
     if (!(clock() - holding[spell] < .6)) announce(spell);
@@ -81,7 +86,7 @@ async function startCamera() {
   try {
     if (!navigator.mediaDevices) throw new Error('The camera only works over https or on localhost. Open the page that way.');
     stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, audio: false,
+      video: { facingMode: 'user', width: { ideal: 960 }, height: { ideal: 540 }, frameRate: { ideal: 30 } }, audio: false,
     });
     video.srcObject = stream;
     await video.play();
@@ -103,9 +108,34 @@ function begin(m) {
   mode = m;
   document.body.classList.remove('intro');
   document.body.classList.toggle('mouse', m === 'mouse');
-  $('tip').textContent = m === 'mouse'
-    ? 'Press and drag to draw. Click a spell to see it.'
-    : 'Draw with one finger, then pause. Click a spell to see it.';
+  showTip();
+}
+
+function showTip() {
+  $('tip').textContent = mode === 'mouse' ? 'Press and drag to draw. Click a spell to see it.'
+    : needFist ? 'Make a fist with one hand to switch magic on. Cast with the other, then open the fist.'
+      : 'Hold your finger still until it glows, draw, then stop.';
+  $('trigger').hidden = mode === 'mouse';
+  $('trigger').textContent = needFist ? 'Trigger: fist' : 'Trigger: hold still';
+  document.querySelector('[data-spell=nox] span').textContent = needFist ? 'Make both hands fists' : 'Make a fist';
+}
+
+// What the app can see right now, so a spell that won't start explains itself.
+function statusText(hands, t) {
+  if (t - noHandsSince > 1.5) return 'Hold your hands up where the camera can see them';
+  if (!hands.length || t < engine.cooldown) return '';
+  if (engine.charging) return `${NAMES[engine.charging.spell]}: keep holding`;
+  if (engine.phase === 'drawing') return 'Drawing';
+  if (engine.phase === 'ready') return 'Ready: draw a shape';
+  if (!engine.on) return 'Make a fist with your other hand to cast';
+  if (engine.phase === 'steady') return 'Hold your finger still';
+  return needFist ? 'Fist seen: now point, or hold a pose' : 'Point with one finger, or hold a pose';
+}
+
+let statusNext = '', statusSince = 0;
+function showStatus(msg, t) { // wait for it to settle, so it doesn't flicker
+  if (msg !== statusNext) { statusNext = msg; statusSince = t; }
+  if (t - statusSince > .15 && $('status').textContent !== msg) $('status').textContent = msg;
 }
 
 function readHands() {
@@ -136,8 +166,7 @@ function tick() {
     if (hands.length) noHandsSince = t;
     if (!demo) for (const ev of engine.update(hands, t, fx.u)) handle(ev);
     if (mode === 'camera') {
-      const msg = t - noHandsSince > 1.5 ? 'Hold a hand up where the camera can see it' : '';
-      if ($('status').textContent !== msg) $('status').textContent = msg;
+      showStatus(statusText(hands, t), t);
     }
   }
   if (demo) { // a hold spell started from the spellbook
@@ -148,7 +177,7 @@ function tick() {
       demo = null;
     }
   }
-  fx.frame(dt, engine.trail);
+  fx.frame(dt, engine.trail, mode === 'camera' && !demo ? engine : null);
   requestAnimationFrame(tick);
 }
 
@@ -181,12 +210,17 @@ $('sound').onclick = () => {
   $('sound').textContent = sound.on ? 'Sound on' : 'Sound off';
   $('sound').setAttribute('aria-pressed', sound.on);
 };
+$('trigger').onclick = () => {
+  engine.needFist = needFist = !needFist;
+  try { localStorage.setItem('needFist', needFist ? 'yes' : 'no'); } catch { /* storage blocked */ }
+  showTip();
+};
 $('toggle').onclick = () => {
   const closed = $('book').classList.toggle('closed');
   $('toggle').textContent = closed ? 'Show spells' : 'Hide spells';
   $('toggle').setAttribute('aria-expanded', !closed);
 };
-const mouseAt = e => { mouseHand = { pose: 'point', tip: { x: e.clientX, y: e.clientY } }; };
+const mouseAt = e => { mouseHand = { pose: 'point', armed: true, tip: { x: e.clientX, y: e.clientY } }; };
 stage.onpointerdown = e => { if (mode === 'mouse') { stage.setPointerCapture(e.pointerId); mouseAt(e); } };
 stage.onpointermove = e => { if (mouseHand) mouseAt(e); };
 stage.onpointerup = stage.onpointercancel = () => { mouseHand = null; };
